@@ -1,9 +1,8 @@
 """Build the Tableau Wrapped data for a large group of Tableau Public authors in one run.
 
-Who gets pulled (up to MAX_PROFILES, default 4000):
+Who gets pulled:
   1. pipeline/roster.csv, plus everyone the roster follows and everyone who follows them
   2. every 2026 Viz of the Day author, Tableau Visionaries, Hall of Fame Visionaries, Ambassadors
-  3. the people that group 1 and 2 follow, until the cap is reached
 Only authors with at least one public viz are kept.
 
 Writes data/carousel_rows.csv, the table the carousel workbook reads, and data/pulled_profiles.csv.
@@ -29,7 +28,7 @@ CAROUSEL_TYPES = {"stat", "hour", "weekday", "month", "top", "badge", "tag", "pr
 ROSTER = ROOT / "pipeline" / "roster.csv"
 TP = "https://public.tableau.com"
 YEAR = int(os.environ.get("WRAPPED_YEAR") or dt.date.today().year)
-MAX_PROFILES = int(os.environ.get("MAX_PROFILES") or 4000)
+MAX_PROFILES = int(os.environ.get("MAX_PROFILES") or 5000)
 TIME_BUDGET = float(os.environ.get("TIME_BUDGET_MIN") or 300) * 60
 THREADS = 8
 COLS = ["row_id", "row_type", "profile_name", "display_name", "profile_title", "organization", "location",
@@ -83,7 +82,7 @@ def address(p):
             a = json.loads(a)
         except ValueError:
             a = None
-    return a or {}
+    return a if isinstance(a, dict) else {}
 
 
 def location(p):
@@ -198,18 +197,12 @@ def build_list(seeds, wins):
                 order.append(n)
     add(seeds)
     for s in seeds:
-        add(people("following", s, 40))
-        add(people("followers", s, 40))
+        add(people("following", s, 200))
+        add(people("followers", s, 200))
     print(f"group 1 (roster and their network): {len(order)}")
     add(wins.keys())
     add(featured())
     print(f"groups 1 and 2: {len(order)}")
-    hop = list(order)
-    for n in hop:
-        if len(order) >= MAX_PROFILES or time.time() - _started > TIME_BUDGET * 0.25:
-            break
-        add(people("following", n, 4))
-    print(f"all groups: {len(order)}")
     return order
 
 
@@ -387,7 +380,11 @@ if __name__ == "__main__":
     def one(n):
         if time.time() - _started > TIME_BUDGET:
             return n, None
-        return n, pull(n, wins)
+        try:
+            return n, pull(n, wins)
+        except Exception as e:          # one odd profile should never stop the whole run
+            print(f"skipped {n}: {e}")
+            return n, None
     with ThreadPoolExecutor(THREADS) as ex:
         for i, (n, r) in enumerate(ex.map(one, names), 1):
             if r:
