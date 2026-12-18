@@ -175,7 +175,11 @@ def add_stat_rows(rows):
         by.setdefault(r["profile_name"], []).append(r)
     for name, rs in by.items():
         head = {k: rs[0].get(k, "") for k in KEYS}
-        S, L = stats_for(rs)
+        try:
+            S, L = stats_for(rs)
+        except Exception as e:          # skip a profile with odd data rather than lose the whole run
+            print(f"no stats for {name}: {e}")
+            continue
         for k, v in S.items():
             out.append({**head, "row_type": "stat", "item_title": k, "description": v})
         for i, v in enumerate(L["hour"]): out.append({**head, "row_type": "hour", "favorites": i, "views": v})
