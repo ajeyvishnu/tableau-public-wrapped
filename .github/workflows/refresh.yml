@@ -1,0 +1,30 @@
+name: Refresh Wrapped data
+
+on:
+  schedule:
+    - cron: "17 9 * * *"   # daily, 4:17am Eastern, before the Google Sheet pulls the CSV at 7am
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r pipeline/requirements.txt
+      - name: Pull Tableau Public stats for everyone on the roster
+        env:
+          ROSTER_CSV_URL: ${{ vars.ROSTER_CSV_URL }}
+        run: python pipeline/fetch_wrapped.py
+      - name: Commit refreshed data
+        run: |
+          git config user.name "wrapped-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data/
+          git diff --cached --quiet || git commit -m "Refresh Wrapped data"
+          git push
