@@ -157,17 +157,19 @@ def people(kind, name, max_pages):
 
 def votd_this_year():
     """Every Viz of the Day this year: author -> [(date, title)]."""
-    wins = {}
-    for page in range(60):
-        j = get(f"{TP}/public/apis/bff/discover/v2/vizzes/viz-of-the-day?page={page}&limit=12")
+    wins, seen = {}, set()
+    for page in range(80):
+        j = get(f"{TP}/public/apis/bff/discover/v2/vizzes/viz-of-the-day?startIndex={page * 12}&limit=12")
         vizzes = (j or {}).get("contents") or (j or {}).get("vizzes") or []
-        if not vizzes:
+        fresh = [v for v in vizzes if (v.get("workbookRepoUrl"), v.get("curatedAt")) not in seen]
+        if not fresh:
             break
-        for v in vizzes:
+        for v in fresh:
+            seen.add((v.get("workbookRepoUrl"), v.get("curatedAt")))
             when = v.get("curatedAt", "")
             if when[:4] == str(YEAR):
                 wins.setdefault(v.get("authorProfileName"), []).append((when[:10] + " 09:00:00", v.get("title", "")))
-        if vizzes[-1].get("curatedAt", "")[:4] < str(YEAR):
+        if fresh[-1].get("curatedAt", "")[:4] < str(YEAR):
             break
     return wins
 
