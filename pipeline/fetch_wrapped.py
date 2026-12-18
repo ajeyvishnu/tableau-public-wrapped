@@ -1,27 +1,21 @@
-"""Build the Tableau Wrapped data table for every profile in roster.csv.
+"""Build the Tableau Wrapped data for a large group of Tableau Public authors in one run.
 
-Writes data/wrapped_rows.csv: one tidy table that feeds BOTH the native Tableau
-dashboard and the data app (viz extension). Row types:
-  workbook  one row per published workbook
-  favorite  one row per workbook the author favorited (powers "authors you favorite most")
-  votd      one row per Viz of the Day win in the current year
-  day       one row per day of the current year (views = new vizzes that day,
-            favorites = republished vizzes that day, votd_date set on a VOTD day)
+Who gets pulled (up to MAX_PROFILES, default 4000):
+  1. pipeline/roster.csv, plus everyone the roster follows and everyone who follows them
+  2. every 2026 Viz of the Day author, Tableau Visionaries, Hall of Fame Visionaries, Ambassadors
+  3. the people that group 1 and 2 follow, until the cap is reached
+Only authors with at least one public viz are kept.
 
-Also writes data/carousel_rows.csv, the compact table the carousel workbook reads
-(through a Google Sheet that pulls it from GitHub every day). It keeps only the rows
-Tableau draws, one row per active day per profile, and one shared set of 365
-"_calendar" rows for the empty calendar grid, so the sheet can hold thousands of people.
-
-Who gets pulled: everyone in pipeline/roster.csv plus everyone who signed up through
-the Google Form, when the ROSTER_CSV_URL environment variable points at the form
-responses published as CSV.
+Writes data/carousel_rows.csv, the table the carousel workbook reads, and data/pulled_profiles.csv.
+Uses Tableau Public's public web endpoints (no key needed). They are unofficial and can change.
 
 Usage:
-  python pipeline/fetch_wrapped.py            live pull for the roster
-  python pipeline/fetch_wrapped.py --sample   write made up sample data
+  python pipeline/fetch_wrapped.py            live pull
+  python pipeline/fetch_wrapped.py --sample   made up sample data
 """
-import csv, datetime as dt, json, os, random, re, sys, time
+import csv, datetime as dt, json, os, random, re, sys, time, threading
+from concurrent.futures import ThreadPoolExecutor
+from zoneinfo import ZoneInfo
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent))
 from wrapped_stats import add_stat_rows
 from sample_tags import TAGS as SAMPLE_TAGS
@@ -30,127 +24,236 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "wrapped_rows.csv"
 CAROUSEL = ROOT / "data" / "carousel_rows.csv"
+PULLED = ROOT / "data" / "pulled_profiles.csv"
 CAROUSEL_TYPES = {"stat", "hour", "weekday", "month", "top", "badge", "tag", "project", "day"}
-SNAP = ROOT / "data" / "follower_snapshots.csv"
 ROSTER = ROOT / "pipeline" / "roster.csv"
-BASE = "https://public.tableau.com/profile/api/"
-VOTD = "https://public.tableau.com/public/apis/bff/discover/v1/vizzes/viz-of-the-day?page={}&limit=12"
-YEAR = dt.date.today().year
+TP = "https://public.tableau.com"
+YEAR = int(os.environ.get("WRAPPED_YEAR") or dt.date.today().year)
+MAX_PROFILES = int(os.environ.get("MAX_PROFILES") or 4000)
+TIME_BUDGET = float(os.environ.get("TIME_BUDGET_MIN") or 300) * 60
+THREADS = 8
 COLS = ["row_id", "row_type", "profile_name", "display_name", "profile_title", "organization", "location",
         "followers", "following", "followers_last_year", "item_title", "description", "views", "favorites",
-        "first_publish", "last_publish", "votd_date", "fav_author", "tags", "month_rank"]
+        "first_publish", "last_publish", "votd_date", "fav_author", "tags", "month_rank", "avatar_url", "image_url"]
+
+# rough local time zone from the profile address, so "night owl" means night where the author lives
+US_TZ = {"America/New_York": "CT DE DC FL GA IN KY ME MD MA MI NH NJ NY NC OH PA RI SC TN VT VA WV Connecticut Delaware Florida Georgia Indiana Kentucky Maine Maryland Massachusetts Michigan New Hampshire New Jersey New York North Carolina Ohio Pennsylvania Rhode Island South Carolina Vermont Virginia West Virginia District of Columbia",
+         "America/Chicago": "AL AR IL IA KS LA MN MS MO NE ND OK SD TX WI Alabama Arkansas Illinois Iowa Kansas Louisiana Minnesota Mississippi Missouri Nebraska North Dakota Oklahoma South Dakota Texas Wisconsin",
+         "America/Denver": "CO MT NM UT WY ID Colorado Montana New Mexico Utah Wyoming Idaho",
+         "America/Phoenix": "AZ Arizona",
+         "America/Los_Angeles": "CA NV OR WA California Nevada Oregon Washington",
+         "America/Anchorage": "AK Alaska", "Pacific/Honolulu": "HI Hawaii"}
+COUNTRY_TZ = {"united kingdom": "Europe/London", "uk": "Europe/London", "ireland": "Europe/Dublin", "india": "Asia/Kolkata",
+              "canada": "America/Toronto", "australia": "Australia/Sydney", "new zealand": "Pacific/Auckland",
+              "germany": "Europe/Berlin", "france": "Europe/Paris", "spain": "Europe/Madrid", "italy": "Europe/Rome",
+              "netherlands": "Europe/Amsterdam", "belgium": "Europe/Brussels", "switzerland": "Europe/Zurich",
+              "sweden": "Europe/Stockholm", "norway": "Europe/Oslo", "denmark": "Europe/Copenhagen", "finland": "Europe/Helsinki",
+              "poland": "Europe/Warsaw", "portugal": "Europe/Lisbon", "austria": "Europe/Vienna", "greece": "Europe/Athens",
+              "japan": "Asia/Tokyo", "china": "Asia/Shanghai", "singapore": "Asia/Singapore", "philippines": "Asia/Manila",
+              "indonesia": "Asia/Jakarta", "malaysia": "Asia/Kuala_Lumpur", "south korea": "Asia/Seoul", "pakistan": "Asia/Karachi",
+              "bangladesh": "Asia/Dhaka", "sri lanka": "Asia/Colombo", "nepal": "Asia/Kathmandu", "united arab emirates": "Asia/Dubai",
+              "saudi arabia": "Asia/Riyadh", "israel": "Asia/Jerusalem", "turkey": "Europe/Istanbul", "egypt": "Africa/Cairo",
+              "nigeria": "Africa/Lagos", "kenya": "Africa/Nairobi", "south africa": "Africa/Johannesburg", "ghana": "Africa/Accra",
+              "brazil": "America/Sao_Paulo", "mexico": "America/Mexico_City", "argentina": "America/Argentina/Buenos_Aires",
+              "chile": "America/Santiago", "colombia": "America/Bogota", "peru": "America/Lima", "united states": "America/New_York"}
+
+_lock = threading.Lock()
+_started = time.time()
 
 
-def iso(ms):
-    """Tableau friendly local timestamp from epoch milliseconds."""
-    if not ms:
-        return ""
-    return dt.datetime.fromtimestamp(int(ms) / 1000).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def get(url):
+def get(url, tries=4):
     import requests
-    for attempt in range(3):
-        r = requests.get(url, timeout=30, headers={"User-Agent": "tableau-wrapped"})
-        if r.status_code == 200:
-            return r.json()
-        time.sleep(2 * (attempt + 1))
+    for attempt in range(tries):
+        try:
+            r = requests.get(url, timeout=30, headers={"User-Agent": "tableau-public-wrapped (github.com/ajeyvishnu/tableau-public-wrapped)"})
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code in (404, 400):
+                return None
+        except Exception:
+            pass
+        time.sleep(2 * (attempt + 1) + random.random())
     return None
 
 
-def tags_of(w):
-    """Tags for one workbook: the API tag list when Tableau Public returns one, otherwise hashtags in the title and description."""
-    raw = w.get("tags") or w.get("tagNames") or []
-    tags = [t if isinstance(t, str) else (t.get("name") or t.get("label") or "") for t in raw]
-    if not tags:
-        tags = re.findall(r"#(\w+)", f"{w.get('title', '')} {w.get('description') or ''}")
-    out = []
-    for t in tags:
-        t = t.strip().lstrip("#")
-        if t and t.lower() not in [o.lower() for o in out]:
-            out.append(t)
-    return "|".join(out)
-
-
-def as_list(j):
-    return j if isinstance(j, list) else (j or {}).get("contents", [])
-
-
-def location(p):
+def address(p):
     a = p.get("address")
     if isinstance(a, str):
         try:
             a = json.loads(a)
         except ValueError:
             a = None
-    return ", ".join(x for x in [(a or {}).get("city"), (a or {}).get("state"), (a or {}).get("country")] if x)
+    return a or {}
 
 
-def votd_wins():
-    """Scan this year's Viz of the Day feed once; map author -> wins."""
+def location(p):
+    a = address(p)
+    return ", ".join(x for x in [a.get("city"), a.get("state"), a.get("country")] if x)
+
+
+def tz_for(p):
+    a = address(p)
+    country = (a.get("country") or "").strip().lower()
+    state = (a.get("state") or "").strip()
+    if country in ("united states", "usa", "us", "united states of america"):
+        for tz, names in US_TZ.items():
+            if state and (f" {state} " in f" {names} "):
+                return ZoneInfo(tz)
+        return ZoneInfo("America/New_York")
+    return ZoneInfo(COUNTRY_TZ.get(country, "UTC"))
+
+
+def local(ms, tz):
+    """Author's local timestamp from epoch milliseconds."""
+    if not ms:
+        return ""
+    return dt.datetime.fromtimestamp(int(ms) / 1000, tz).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def hashtags(*texts):
+    out = []
+    for t in re.findall(r"#(\w+)", " ".join(x or "" for x in texts)):
+        if t.lower() not in [o.lower() for o in out] and not t.isdigit():
+            out.append(t)
+    return "|".join(out[:8])
+
+
+def thumb(repo_view):
+    """Static 4:3 thumbnail for a workbook's default view, from 'Repo/sheets/View'."""
+    parts = (repo_view or "").split("/sheets/")
+    if len(parts) != 2:
+        return ""
+    return f"{TP}/static/images/{parts[0][:2]}/{parts[0]}/{parts[1]}/4_3.png"
+
+
+def names_in(j):
+    """Every profile name found anywhere in a JSON response."""
+    found = []
+    def walk(x):
+        if isinstance(x, dict):
+            n = x.get("profileName") or x.get("authorProfileName")
+            if n and (x.get("visibleWorkbookCount") is None or x.get("visibleWorkbookCount", 0) > 0):
+                found.append(n)
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(j)
+    return found
+
+
+def people(kind, name, max_pages):
+    out = []
+    for page in range(max_pages):
+        j = get(f"{TP}/profile/api/{kind}/{name}?count=24&index={page * 24}")
+        if not j:
+            break
+        out += [a["profileName"] for a in j.get("authorFeedInfos", []) if a.get("visibleWorkbookCount", 0) > 0]
+        if not j.get("hasMoreResults"):
+            break
+    return out
+
+
+def votd_this_year():
+    """Every Viz of the Day this year: author -> [(date, title)]."""
     wins = {}
-    for page in range(40):
-        j = get(VOTD.format(page))
-        vizzes = (j or {}).get("vizzes", [])
+    for page in range(60):
+        j = get(f"{TP}/public/apis/bff/discover/v2/vizzes/viz-of-the-day?page={page}&limit=12")
+        vizzes = (j or {}).get("contents") or (j or {}).get("vizzes") or []
         if not vizzes:
             break
         for v in vizzes:
             when = v.get("curatedAt", "")
             if when[:4] == str(YEAR):
-                wins.setdefault(v.get("authorProfileName"), []).append((when[:19].replace("T", " "), v.get("title", "")))
+                wins.setdefault(v.get("authorProfileName"), []).append((when[:10] + " 09:00:00", v.get("title", "")))
         if vizzes[-1].get("curatedAt", "")[:4] < str(YEAR):
             break
     return wins
 
 
-def followers_last_year(name):
-    """Latest snapshot taken before this year, if the pipeline has been running."""
-    if not SNAP.exists():
-        return ""
-    best = ""
-    with SNAP.open() as f:
-        for r in csv.DictReader(f):
-            if r["profile_name"] == name and r["date"][:4] < str(YEAR):
-                best = r["followers"]
-    return best
+def featured():
+    names = []
+    for slug in ["tableau-visionaries", "hall-of-fame-visionaries"]:
+        for start in range(0, 600, 12):
+            j = get(f"{TP}/public/apis/bff/discover/v3/authors/{slug}?startIndex={start}&limit=12")
+            got = names_in(j)
+            if not got:
+                break
+            names += got
+    for region in ["north-america", "emea", "apac", "latam"]:
+        names += names_in(get(f"{TP}/public/apis/bff/discover/v1/author_channels/tableau-ambassadors-{region}"))
+    return names
 
 
-def snapshot(rows):
-    new = not SNAP.exists()
-    with SNAP.open("a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(["date", "profile_name", "followers"])
-        for name, fol in rows:
-            w.writerow([dt.date.today().isoformat(), name, fol])
+def build_list(seeds, wins):
+    """Ordered, de-duplicated list of profiles to pull, capped at MAX_PROFILES."""
+    order = []
+    def add(ns):
+        for n in ns:
+            n = (n or "").strip().lower()
+            if n and n not in order and len(order) < MAX_PROFILES:
+                order.append(n)
+    add(seeds)
+    for s in seeds:
+        add(people("following", s, 40))
+        add(people("followers", s, 40))
+    print(f"group 1 (roster and their network): {len(order)}")
+    add(wins.keys())
+    add(featured())
+    print(f"groups 1 and 2: {len(order)}")
+    hop = list(order)
+    for n in hop:
+        if len(order) >= MAX_PROFILES or time.time() - _started > TIME_BUDGET * 0.25:
+            break
+        add(people("following", n, 4))
+    print(f"all groups: {len(order)}")
+    return order
+
+
+def workbooks(name):
+    out, start = [], 0
+    while start < 2000:
+        j = get(f"{TP}/public/apis/workbooks?profileName={name}&start={start}&count=50&visibility=NON_HIDDEN")
+        items = (j or {}).get("contents") or []
+        out += items
+        nxt = (j or {}).get("next")
+        if not items or not nxt or nxt <= start:
+            break
+        start = nxt
+    return out
 
 
 def pull(name, wins):
-    p = get(BASE + name)
+    p = get(f"{TP}/profile/api/{name}")
     if not p:
-        print(f"skip {name}: profile not found")
-        return [], None
-    head = dict(profile_name=name, display_name=p.get("name") or name, profile_title=p.get("title") or "",
+        return []
+    tz = tz_for(p)
+    head = dict(profile_name=name, display_name=(p.get("name") or name).strip(), profile_title=p.get("title") or "",
                 organization=p.get("organization") or "", location=location(p),
                 followers=p.get("totalNumberOfFollowers") or 0, following=p.get("totalNumberOfFollowing") or 0,
-                followers_last_year=followers_last_year(name))
+                followers_last_year="", avatar_url=p.get("avatarUrl") or "")
     out = []
-    for index in range(0, 1500, 300):
-        page = as_list(get(f"{BASE}{name}/workbooks?count=300&index={index}&visibility=NON_HIDDEN"))
-        for w in page:
-            out.append({**head, "row_type": "workbook", "item_title": w.get("title", ""),
-                        "description": (w.get("description") or "")[:300], "views": w.get("viewCount") or 0,
-                        "favorites": w.get("numberOfFavorites") or 0,
-                        "first_publish": iso(w.get("firstPublishDate")), "last_publish": iso(w.get("lastPublishDate")),
-                        "tags": tags_of(w)})
-        if len(page) < 300:
-            break
-    for f in as_list(get(f"{BASE}favorite/{name}/workbook?count=300&index=0")):
+    for w in workbooks(name):
+        d = get(f"{TP}/profile/api/single_workbook/{w.get('workbookRepoUrl')}?") or {}
+        first = d.get("firstPublishDate")
+        if not first:
+            continue
+        desc = re.sub(r"<[^>]+>", " ", d.get("description") or "")
+        out.append({**head, "row_type": "workbook", "item_title": w.get("title", ""),
+                    "description": desc[:300], "views": w.get("viewCount") or 0,
+                    "favorites": w.get("numberOfFavorites") or 0,
+                    "first_publish": local(first, tz), "last_publish": local(d.get("lastPublishDate") or first, tz),
+                    "tags": hashtags(w.get("title"), desc), "image_url": thumb(w.get("defaultViewRepoUrl"))})
+    fav = get(f"{TP}/profile/api/favorite/{name}/workbook?")
+    for f in (fav if isinstance(fav, list) else (fav or {}).get("contents", []))[:100]:
         out.append({**head, "row_type": "favorite", "item_title": f.get("title", ""),
                     "fav_author": f.get("authorDisplayName") or f.get("authorProfileName") or ""})
     for when, title in wins.get(name, []):
         out.append({**head, "row_type": "votd", "item_title": title, "votd_date": when})
-    return out, (name, head["followers"])
+    if not any(r["row_type"] == "workbook" for r in out):
+        out.append({**head, "row_type": "profile"})
+    return out
 
 
 def sample_rows():
@@ -206,13 +309,13 @@ def sample_rows():
     return rows
 
 
-def add_day_rows(rows):
-    """One row per day of the year per profile, with that day's activity, so the calendar shows a full grid."""
+def add_day_rows(rows, full=True):
+    """One row per day of the year per profile (or only active days when full is False)."""
     out = list(rows)
     by = {}
     for r in rows:
         by.setdefault(r["profile_name"], []).append(r)
-    keys = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year"]
+    keys = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year", "avatar_url"]
     for name, rs in by.items():
         head = {k: rs[0].get(k, "") for k in keys}
         new, upd, votd = {}, {}, set()
@@ -228,8 +331,9 @@ def add_day_rows(rows):
         d = dt.date(YEAR, 1, 1)
         while d.year == YEAR:
             k = d.isoformat()
-            out.append({**head, "row_type": "day", "first_publish": k + " 00:00:00", "views": new.get(k, 0),
-                        "favorites": upd.get(k, 0), "votd_date": (k + " 00:00:00") if k in votd else ""})
+            if full or k in new or k in upd or k in votd:
+                out.append({**head, "row_type": "day", "first_publish": k + " 00:00:00", "views": new.get(k, 0),
+                            "favorites": upd.get(k, 0), "votd_date": (k + " 00:00:00") if k in votd else ""})
             d += dt.timedelta(days=1)
     return out
 
@@ -256,31 +360,16 @@ def write_carousel(rows):
         w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
         w.writeheader()
         for i, r in enumerate(grid + keep, 1):
-            w.writerow({**{c: "" for c in COLS}, **r, "row_id": i})
+            r = {**{c: "" for c in COLS}, **r, "row_id": i}
+            if not (r["row_type"] == "stat" and r["item_title"] == "name"):
+                r["avatar_url"] = ""          # the photo link only needs to be on one row per person
+            w.writerow(r)
     print(f"wrote {len(grid) + len(keep)} rows to {CAROUSEL}")
 
 
 def roster_names():
-    """roster.csv plus everyone who signed up through the Google Form (published responses CSV)."""
-    names = []
     with ROSTER.open() as f:
-        names += [r["profile_name"] for r in csv.DictReader(f)]
-    url = os.environ.get("ROSTER_CSV_URL")
-    if url:
-        import io, requests
-        resp = requests.get(url, timeout=30)
-        resp.raise_for_status()
-        for r in csv.reader(io.StringIO(resp.text)):
-            for cell in r[1:]:          # first column is the form's timestamp
-                if "/profile/" in cell or (cell and " " not in cell.strip() and len(cell.strip()) < 60):
-                    names.append(cell)
-                    break
-    out = []
-    for n in names:
-        n = n.strip().rstrip("/").split("/profile/")[-1].split("/")[0].split("?")[0].strip().lower()
-        if n and n not in ("tableau public username", "your_profile_name") and n not in out and re.fullmatch(r"[a-z0-9._\-]+", n):
-            out.append(n)
-    return out
+        return [r["profile_name"].strip().lower() for r in csv.DictReader(f) if r["profile_name"].strip()]
 
 
 if __name__ == "__main__":
@@ -289,17 +378,25 @@ if __name__ == "__main__":
         write(rows)
         write_carousel(rows)
         sys.exit()
-    names = roster_names()
-    print(f"{len(names)} profiles on the roster")
-    wins = votd_wins()
-    rows, snaps = [], []
-    for n in names:
-        r, s = pull(n, wins)
-        rows += r
-        if s:
-            snaps.append(s)
-        time.sleep(1)
-    rows = add_stat_rows(add_day_rows(rows))
-    write(rows)
+    wins = votd_this_year()
+    print(f"{sum(len(v) for v in wins.values())} Vizzes of the Day in {YEAR}")
+    names = build_list(roster_names(), wins)
+    rows, done = [], []
+    def one(n):
+        if time.time() - _started > TIME_BUDGET:
+            return n, None
+        return n, pull(n, wins)
+    with ThreadPoolExecutor(THREADS) as ex:
+        for i, (n, r) in enumerate(ex.map(one, names), 1):
+            if r:
+                rows += r
+                done.append(n)
+            if i % 100 == 0:
+                print(f"{i}/{len(names)} checked, {len(done)} pulled, {round((time.time() - _started) / 60)} min")
+    rows = add_stat_rows(add_day_rows(rows, full=False))
     write_carousel(rows)
-    snapshot(snaps)
+    with PULLED.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["profile_name"])
+        w.writerows([[n] for n in sorted(done)])
+    print(f"pulled {len(done)} profiles in {round((time.time() - _started) / 60)} min")
