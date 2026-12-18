@@ -109,11 +109,25 @@ def stats_for(rs):
             fa[r["fav_author"]] = fa.get(r["fav_author"], 0) + 1
     fav = sorted(fa.items(), key=lambda kv: -kv[1])[:3]
     days = (dt.datetime.now() - first["d"]).days if first else 0
-    persona = (("The Every Week Vizzer", "You published at a pace most authors only plan for.") if n >= 24 else
-               ("The Monthly Maker", "A new viz roughly every month, all year long.") if n >= 12 else
-               ("The Steady Storyteller", "Fewer vizzes, each one given room to breathe.") if n >= 6 else
-               ("The Selective Craftsperson", "You shipped only what you were proud of.") if n >= 1 else
+    # one persona per person: the first rule that matches wins
+    is_night = len(ev) >= 5 and night / len(ev) >= .4
+    is_weekend = len(ev) >= 5 and wkend / len(ev) >= .4
+    community = sum(c for _, c in proj)
+    persona = (("The Spotlight Star", "Your work made Viz of the Day this year.") if votd else
+               ("The Every Week Vizzer", "You published at a pace most authors only plan for.") if n >= 24 else
+               ("The Streak Keeper", f"{best} weeks in a row with something new.") if best >= 8 else
+               ("The Community Regular", "You showed up for the community projects, again and again.") if community >= 3 else
+               ("The Crowd Pleaser", "One of your vizzes pulled a crowd this year.") if top and top[0]["v"] >= 1000 else
+               ("The Night Owl", "Most of your best work went live after dark.") if is_night else
+               ("The Weekend Warrior", "Weekends were for building vizzes.") if is_weekend else
+               ("The Fresh Face", "Your very first vizzes went live this year.") if first and first["d"].year == YEAR and n >= 1 else
+               ("The Steady Storyteller", "Fewer vizzes, each one given room to breathe.") if n >= 1 else
                ("The Quiet Explorer", "A year of learning and looking around."))
+    # the yellow card on slide 4: Viz of the Day, else most loved, else an older favourite, else a nudge
+    hl = (("VIZ OF THE DAY", short(votd[0][1], 56)) if votd else
+          ("MOST LOVED, PER VIEW", short(loved[0]["t"], 56)) if loved else
+          ("STILL PULLING VIEWS", short(sleeper[0]["t"], 56)) if sleeper else
+          ("NEXT UP", "Your first viz starts here"))
     badges = []
     if votd: badges.append("Viz of the Day")
     if best >= 4: badges.append(f"{best} week streak")
@@ -141,7 +155,9 @@ def stats_for(rs):
         "s0": f"{best} {'week' if best == 1 else 'weeks'}", "s0_l": "Longest run of weeks in a row with something published",
         "s1": f"{round(gap)} {'day' if round(gap) == 1 else 'days'}", "s1_l": f"Longest break, ended by “{short(gap_end['t'], 44)}”" if gap_end else "Longest break between publishes",
         "s2": DAYS[pkd], "s2_l": "Your busiest publishing day",
-        "rhy_h": ("A true night owl" if night / len(ev) >= .4 else "A weekend vizzer" if wkend / len(ev) >= .4 else "A daytime builder") if ev else "When you viz",
+        "rhy_h": ("A true night owl" if is_night else "A weekend vizzer" if is_weekend else "A daytime builder" if len(ev) >= 5
+                  else "Your 2026 rhythm" if ev else "A quiet year on the canvas"),
+        "hl_lbl": hl[0], "hl_t": hl[1],
         "peak_hour": h12(pk), "night_pct": f"{round(night / len(ev) * 100) if ev else 0}%", "weekend_pct": f"{round(wkend / len(ev) * 100) if ev else 0}%",
         "f0": short(top[0]["t"], 56) if top else "None yet", "f0_s": f"{fmt(top[0]['v'])} views and {fmt(top[0]['f'])} favorites" if top else "",
         "f1": short(loved[0]["t"], 56) if loved else "None yet", "f1_s": f"One favorite for every {max(1, round(loved[0]['v'] / max(1, loved[0]['f'])))} views" if loved else "",
@@ -165,6 +181,7 @@ def stats_for(rs):
         S[f"d{i}_up"], S[f"d{i}_dn"] = up, dn
     if fol_prev in ("", None):
         S["d2_note"] = f"You follow {fmt(fing)}"
+    S["_max_v"] = top[0]["v"] if top else 0
     return S, dict(hour=hr, weekday=dow, month=mon, word=words, project=proj, badge=badges, top=top)
 
 
@@ -180,6 +197,7 @@ def add_stat_rows(rows):
         except Exception as e:          # skip a profile with odd data rather than lose the whole run
             print(f"no stats for {name}: {e}")
             continue
+        mx = S.pop("_max_v") or 1
         for k, v in S.items():
             out.append({**head, "row_type": "stat", "item_title": k, "description": v})
         for i, v in enumerate(L["hour"]): out.append({**head, "row_type": "hour", "favorites": i, "views": v})
@@ -188,6 +206,10 @@ def add_stat_rows(rows):
         for k, v in L["word"]: out.append({**head, "row_type": "tag", "item_title": k, "views": v})
         for k, v in L["project"]: out.append({**head, "row_type": "project", "item_title": k, "views": v})
         for i, k in enumerate(L["badge"]): out.append({**head, "row_type": "badge", "item_title": k, "views": i + 1})
+        for i, x in enumerate(L["top"][:5]):     # rounded bars: two points per line, a full width track and the bar
+            for series, end in (("Track", 1.0), ("Bar", x["v"] / mx)):
+                for pt, bx in ((0, 0.0), (1, end)):
+                    out.append({**head, "row_type": "bar", "description": series, "views": i + 1, "favorites": pt, "bar_x": round(bx, 4)})
         month_seen = {}
         for i, x in enumerate(L["top"]):
             m = x["d"].month
