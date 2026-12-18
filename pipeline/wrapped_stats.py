@@ -13,14 +13,14 @@ add_stat_rows(rows) appends, per profile:
 import datetime as dt
 import re
 
-YEAR = dt.date.today().year
+YEAR = int(__import__("os").environ.get("WRAPPED_YEAR") or dt.date.today().year)
 DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 PROJ = [("Makeover Monday", r"makeover ?monday|#mom\b|\bmm ?w\d"), ("Workout Wednesday", r"workout ?wednesday|#wow|\bwow ?\d"),
         ("Back 2 Viz Basics", r"b2vb|back ?2 ?viz"), ("Iron Viz", r"iron ?viz"), ("Viz for Social Good", r"viz ?for ?social|vfsg"),
         ("Real World Fake Data", r"rwfd|real world fake"), ("Sports Viz Sunday", r"sports ?viz|#svs"), ("Data Plus", r"#?data ?plus"),
         ("Preppin Data", r"preppin")]
 STOP = set("the a an of and in on for to with by from my your our is are vs at as how what why who week w data viz dashboard tableau 2024 2025 2026 2027 makeover monday workout wednesday b2vb part new".split())
-KEYS = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year"]
+KEYS = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year", "avatar_url"]
 
 
 def ts(s):
@@ -55,7 +55,7 @@ def stats_for(rs):
     p = rs[0]
     w = [dict(t=r["item_title"], desc=r.get("description", ""), v=int(r["views"] or 0), f=int(r["favorites"] or 0),
               d=ts(r["first_publish"]), u=ts(r["last_publish"]) or ts(r["first_publish"]),
-              tags=[t for t in (r.get("tags") or "").split("|") if t]) for r in rs if r["row_type"] == "workbook" and r["first_publish"]]
+              tags=[t for t in (r.get("tags") or "").split("|") if t], img=r.get("image_url", "")) for r in rs if r["row_type"] == "workbook" and r["first_publish"]]
     yr = [x for x in w if x["d"].year == YEAR]
     prev = [x for x in w if x["d"].year == YEAR - 1]
     upd = [x for x in w if x["d"].year < YEAR and x["u"].year == YEAR]
@@ -189,5 +189,5 @@ def add_stat_rows(rows):
             m = x["d"].month
             month_seen[m] = month_seen.get(m, 0) + 1
             out.append({**head, "row_type": "top", "item_title": short(x["t"], 60), "views": x["v"], "favorites": x["f"],
-                        "description": str(i + 1), "month_rank": month_seen[m], "first_publish": x["d"].strftime("%Y-%m-%d %H:%M:%S")})
+                        "description": str(i + 1), "month_rank": month_seen[m], "image_url": x["img"], "first_publish": x["d"].strftime("%Y-%m-%d %H:%M:%S")})
     return out
