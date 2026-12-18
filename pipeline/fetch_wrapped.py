@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "wrapped_rows.csv"
 CAROUSEL = ROOT / "data" / "carousel_rows.csv"
 PULLED = ROOT / "data" / "pulled_profiles.csv"
-CAROUSEL_TYPES = {"stat", "hour", "weekday", "month", "top", "badge", "tag", "project", "day"}
+CAROUSEL_TYPES = {"stat", "hour", "weekday", "month", "top", "badge", "tag", "project", "day", "bar"}
 ROSTER = ROOT / "pipeline" / "roster.csv"
 TP = "https://public.tableau.com"
 YEAR = int(os.environ.get("WRAPPED_YEAR") or dt.date.today().year)
@@ -33,7 +33,7 @@ TIME_BUDGET = float(os.environ.get("TIME_BUDGET_MIN") or 300) * 60
 THREADS = 8
 COLS = ["row_id", "row_type", "profile_name", "display_name", "profile_title", "organization", "location",
         "followers", "following", "followers_last_year", "item_title", "description", "views", "favorites",
-        "first_publish", "last_publish", "votd_date", "fav_author", "tags", "month_rank", "avatar_url", "image_url"]
+        "first_publish", "last_publish", "votd_date", "fav_author", "tags", "month_rank", "avatar_url", "image_url", "bar_x"]
 
 # rough local time zone from the profile address, so "night owl" means night where the author lives
 US_TZ = {"America/New_York": "CT DE DC FL GA IN KY ME MD MA MI NH NJ NY NC OH PA RI SC TN VT VA WV Connecticut Delaware Florida Georgia Indiana Kentucky Maine Maryland Massachusetts Michigan New Hampshire New Jersey New York North Carolina Ohio Pennsylvania Rhode Island South Carolina Vermont Virginia West Virginia District of Columbia",
