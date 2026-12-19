@@ -55,12 +55,12 @@ def stats_for(rs):
     p = rs[0]
     w = [dict(t=r["item_title"], desc=r.get("description", ""), v=int(r["views"] or 0), f=int(r["favorites"] or 0),
               d=ts(r["first_publish"]), u=ts(r["last_publish"]) or ts(r["first_publish"]),
-              tags=[t for t in (r.get("tags") or "").split("|") if t], img=r.get("image_url", "")) for r in rs if r["row_type"] == "workbook" and r["first_publish"]]
+              tags=[t for t in (r.get("tags") or "").split("|") if t], img=r.get("image_url", ""), url=r.get("viz_url", "")) for r in rs if r["row_type"] == "workbook" and r["first_publish"]]
     yr = [x for x in w if x["d"].year == YEAR]
     prev = [x for x in w if x["d"].year == YEAR - 1]
     upd = [x for x in w if x["d"].year < YEAR and x["u"].year == YEAR]
     ev = sorted([(x["d"], x) for x in yr] + [(x["u"], x) for x in upd], key=lambda e: e[0])
-    votd = [(ts(r["votd_date"]), r["item_title"]) for r in rs if r["row_type"] == "votd" and r["votd_date"]]
+    votd = [(ts(r["votd_date"]), r["item_title"], r.get("viz_url", "")) for r in rs if r["row_type"] == "votd" and r["votd_date"]]
     votd = [v for v in votd if v[0].year == YEAR]
     dow = [0] * 7
     hr = [0] * 24
@@ -113,21 +113,50 @@ def stats_for(rs):
     is_night = len(ev) >= 5 and night / len(ev) >= .4
     is_weekend = len(ev) >= 5 and wkend / len(ev) >= .4
     community = sum(c for _, c in proj)
-    persona = (("The Spotlight Star", "Your work made Viz of the Day this year.") if votd else
-               ("The Every Week Vizzer", "You published at a pace most authors only plan for.") if n >= 24 else
-               ("The Streak Keeper", f"{best} weeks in a row with something new.") if best >= 8 else
-               ("The Community Regular", "You showed up for the community projects, again and again.") if community >= 3 else
-               ("The Crowd Pleaser", "One of your vizzes pulled a crowd this year.") if top and top[0]["v"] >= 1000 else
-               ("The Night Owl", "Most of your best work went live after dark.") if is_night else
-               ("The Weekend Warrior", "Weekends were for building vizzes.") if is_weekend else
-               ("The Fresh Face", "Your very first vizzes went live this year.") if first and first["d"].year == YEAR and n >= 1 else
-               ("The Steady Storyteller", "Fewer vizzes, each one given room to breathe.") if n >= 1 else
-               ("The Quiet Explorer", "A year of learning and looking around."))
-    # the yellow card on slide 4: Viz of the Day, else most loved, else an older favourite, else a nudge
-    hl = (("VIZ OF THE DAY", short(votd[0][1], 56)) if votd else
+    hits = dict(proj)
+    early = sum(1 for t, _ in ev if 5 <= t.hour < 9)
+    is_early = len(ev) >= 5 and early / len(ev) >= .4
+    best_ratio = max((x["f"] / x["v"] for x in yr if x["v"] >= 100), default=0)
+    span_years = (YEAR - first["d"].year) if first else 0
+    months_on = len({t.month for t, _ in ev})
+    rules = [   # first match wins; rarer, more distinctive patterns come first
+        (len(votd) >= 2, "The Repeat Headliner", f"{len(votd)} Vizzes of the Day in one year."),
+        (bool(votd), "The Spotlight Star", "Your work made Viz of the Day this year."),
+        (n >= 40, "The Viz Machine", "More vizzes than most people publish in a lifetime."),
+        (hits.get("Iron Viz"), "The Iron Contender", "You stepped into the Iron Viz arena."),
+        (n >= 24, "The Weekly Ritualist", "Publishing was part of your week, every week."),
+        (best >= 8, "The Streak Keeper", f"{best} weeks in a row with something new."),
+        (hits.get("Makeover Monday", 0) >= 3, "The Makeover Maven", "Monday makeovers were your training ground."),
+        (hits.get("Workout Wednesday", 0) >= 3, "The Workout Warrior", "You kept showing up for the Wednesday workouts."),
+        (hits.get("Back 2 Viz Basics", 0) >= 2, "The Basics Builder", "Strong foundations, one chart at a time."),
+        (hits.get("Viz for Social Good"), "The Data Do Gooder", "You put your skills to work for a cause."),
+        (hits.get("Sports Viz Sunday", 0) >= 2, "The Game Day Analyst", "Sports and data, your favorite pairing."),
+        (bool(top) and top[0]["v"] >= 1000, "The Crowd Pleaser", "One of your vizzes pulled a real crowd."),
+        (best_ratio >= .05, "The Fan Favorite", "People did not just look, they saved your work."),
+        (len(ev) >= 5 and night / len(ev) >= .4, "The Night Owl", "Most of your work went live after dark."),
+        (is_early, "The Early Bird", "Your vizzes went live before most people had coffee."),
+        (len(ev) >= 5 and wkend / len(ev) >= .4, "The Weekend Warrior", "Weekends were for building vizzes."),
+        (bool(first) and first["d"].year == YEAR and n >= 1, "The Fresh Face", "Your very first vizzes went live this year."),
+        (gap >= 120 and n >= 2, "The Comeback Story", f"A {round(gap)} day break, then right back at it."),
+        (len(upd) >= 3 and len(upd) >= n, "The Polisher", "You kept making your older work even better."),
+        (span_years >= 6 and n >= 1, "The Seasoned Pro", f"Publishing on Tableau Public since {first['d'].year if first else ''}."),
+        (months_on >= 6, "The Steady Hand", f"Something new in {months_on} different months."),
+        (n >= 4, "The Storyteller", "A handful of vizzes, each with something to say."),
+        (n >= 1, "The Thoughtful Curator", "Fewer vizzes, each one given room to breathe."),
+        (bool(upd), "The Tinkerer", "No new vizzes, but you kept refining the old ones."),
+        (True, "The Quiet Explorer", "A year of learning and looking around."),
+    ]
+    persona = next((nm, why) for ok, nm, why in rules if ok)
+    is_night = len(ev) >= 5 and night / len(ev) >= .4
+    is_weekend = len(ev) >= 5 and wkend / len(ev) >= .4
+    # the yellow card on slide 4: every Viz of the Day (up to three), else most loved, else an older favourite, else a nudge
+    hl = (("VIZ OF THE DAY" if len(votd) == 1 else f"{len(votd)} VIZZES OF THE DAY", short(votd[0][1], 56)) if votd else
           ("MOST LOVED, PER VIEW", short(loved[0]["t"], 56)) if loved else
           ("STILL PULLING VIEWS", short(sleeper[0]["t"], 56)) if sleeper else
           ("NEXT UP", "Your first viz starts here"))
+    card = ([(short(t, 48), u) for _, t, u in sorted(votd)][:3] + ([(f"and {len(votd) - 3} more", "")] if len(votd) > 3 else [])
+            if votd else [(short(loved[0]["t"], 48), loved[0]["url"])] if loved else
+            [(short(sleeper[0]["t"], 48), sleeper[0]["url"])] if sleeper else [("Your first viz starts here", "")])
     badges = []
     if votd: badges.append("Viz of the Day")
     if best >= 4: badges.append(f"{best} week streak")
@@ -182,7 +211,7 @@ def stats_for(rs):
     if fol_prev in ("", None):
         S["d2_note"] = f"You follow {fmt(fing)}"
     S["_max_v"] = top[0]["v"] if top else 0
-    return S, dict(hour=hr, weekday=dow, month=mon, word=words, project=proj, badge=badges, top=top)
+    return S, dict(card=card, hour=hr, weekday=dow, month=mon, word=words, project=proj, badge=badges, top=top)
 
 
 def add_stat_rows(rows):
@@ -205,6 +234,7 @@ def add_stat_rows(rows):
         for i, v in enumerate(L["month"]): out.append({**head, "row_type": "month", "favorites": i + 1, "views": v})
         for k, v in L["word"]: out.append({**head, "row_type": "tag", "item_title": k, "views": v})
         for k, v in L["project"]: out.append({**head, "row_type": "project", "item_title": k, "views": v})
+        for i, (t, u) in enumerate(L["card"]): out.append({**head, "row_type": "card", "item_title": t, "views": i + 1, "viz_url": u})
         for i, k in enumerate(L["badge"]): out.append({**head, "row_type": "badge", "item_title": k, "views": i + 1})
         for i, x in enumerate(L["top"][:5]):     # rounded bars: two points per line, a full width track and the bar
             for series, end in (("Track", 1.0), ("Bar", x["v"] / mx)):
