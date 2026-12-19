@@ -28,7 +28,7 @@ CAROUSEL = ROOT / "data" / "carousel_rows.csv"
 PULLED = ROOT / "data" / "pulled_profiles.csv"
 SKIPPED = ROOT / "data" / "skipped_profiles.csv"
 BATCH = int(os.environ.get("BATCH_SIZE") or 500)
-CAROUSEL_TYPES = {"stat", "hour", "weekday", "month", "top", "badge", "tag", "project", "day", "bar"}
+CAROUSEL_TYPES = {"stat", "hour", "weekday", "month", "top", "badge", "tag", "project", "day", "bar", "card"}
 ROSTER = ROOT / "pipeline" / "roster.csv"
 TP = "https://public.tableau.com"
 YEAR = int(os.environ.get("WRAPPED_YEAR") or dt.date.today().year)
@@ -37,7 +37,7 @@ TIME_BUDGET = float(os.environ.get("TIME_BUDGET_MIN") or 300) * 60
 THREADS = 8
 COLS = ["row_id", "row_type", "profile_name", "display_name", "profile_title", "organization", "location",
         "followers", "following", "followers_last_year", "item_title", "description", "views", "favorites",
-        "first_publish", "last_publish", "votd_date", "fav_author", "tags", "month_rank", "avatar_url", "image_url", "bar_x"]
+        "first_publish", "last_publish", "votd_date", "fav_author", "tags", "month_rank", "avatar_url", "image_url", "bar_x", "viz_url"]
 
 # rough local time zone from the profile address, so "night owl" means night where the author lives
 US_TZ = {"America/New_York": "CT DE DC FL GA IN KY ME MD MA MI NH NJ NY NC OH PA RI SC TN VT VA WV Connecticut Delaware Florida Georgia Indiana Kentucky Maine Maryland Massachusetts Michigan New Hampshire New Jersey New York North Carolina Ohio Pennsylvania Rhode Island South Carolina Vermont Virginia West Virginia District of Columbia",
@@ -121,6 +121,14 @@ def hashtags(*texts):
     return "|".join(out[:8])
 
 
+def viz_link(name, repo_view):
+    """The viz page on Tableau Public, from 'Repo/sheets/View'."""
+    parts = (repo_view or "").split("/sheets/")
+    if len(parts) != 2:
+        return ""
+    return f"{TP}/app/profile/{name}/viz/{parts[0]}/{parts[1]}"
+
+
 def thumb(repo_view):
     """Static 4:3 thumbnail for a workbook's default view, from 'Repo/sheets/View'."""
     parts = (repo_view or "").split("/sheets/")
@@ -171,7 +179,8 @@ def votd_this_year():
             seen.add((v.get("workbookRepoUrl"), v.get("curatedAt")))
             when = v.get("curatedAt", "")
             if when[:4] == str(YEAR):
-                wins.setdefault(v.get("authorProfileName"), []).append((when[:10] + " 09:00:00", v.get("title", "")))
+                wins.setdefault(v.get("authorProfileName"), []).append(
+                    (when[:10] + " 09:00:00", v.get("title", ""), viz_link(v.get("authorProfileName"), v.get("defaultViewRepoUrl"))))
         if fresh[-1].get("curatedAt", "")[:4] < str(YEAR):
             break
     return wins
@@ -292,13 +301,14 @@ def pull(name, wins):
                     "description": desc[:300], "views": w.get("viewCount") or 0,
                     "favorites": w.get("numberOfFavorites") or 0,
                     "first_publish": local(first, tz), "last_publish": local(d.get("lastPublishDate") or first, tz),
-                    "tags": hashtags(w.get("title"), desc), "image_url": thumb(w.get("defaultViewRepoUrl"))})
+                    "tags": hashtags(w.get("title"), desc), "image_url": thumb(w.get("defaultViewRepoUrl")),
+                    "viz_url": viz_link(name, w.get("defaultViewRepoUrl"))})
     fav = get(f"{TP}/profile/api/favorite/{name}/workbook?")
     for f in (fav if isinstance(fav, list) else (fav or {}).get("contents", []))[:100]:
         out.append({**head, "row_type": "favorite", "item_title": f.get("title", ""),
                     "fav_author": f.get("authorDisplayName") or f.get("authorProfileName") or ""})
-    for when, title in wins.get(name, []):
-        out.append({**head, "row_type": "votd", "item_title": title, "votd_date": when})
+    for when, title, link in wins.get(name, []):
+        out.append({**head, "row_type": "votd", "item_title": title, "votd_date": when, "viz_url": link})
     if not any(r["row_type"] == "workbook" for r in out):
         out.append({**head, "row_type": "profile"})
     return out
@@ -366,22 +376,27 @@ def add_day_rows(rows, full=True):
     keys = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year", "avatar_url"]
     for name, rs in by.items():
         head = {k: rs[0].get(k, "") for k in keys}
-        new, upd, votd = {}, {}, set()
+        new, upd, votd, link = {}, {}, set(), {}
         for r in rs:
             if r["row_type"] == "workbook":
                 f, l = r.get("first_publish", "")[:10], r.get("last_publish", "")[:10]
+                k = f if f[:4] == str(YEAR) else l if l[:4] == str(YEAR) else None
                 if f[:4] == str(YEAR):
                     new[f] = new.get(f, 0) + 1
                 elif l[:4] == str(YEAR):
                     upd[l] = upd.get(l, 0) + 1
+                if k:                   # each day links to its most viewed viz, and lists every title
+                    link.setdefault(k, []).append((int(r.get("views") or 0), r.get("item_title", ""), r.get("viz_url", "")))
             elif r["row_type"] == "votd":
                 votd.add(r.get("votd_date", "")[:10])
         d = dt.date(YEAR, 1, 1)
         while d.year == YEAR:
             k = d.isoformat()
             if full or k in new or k in upd or k in votd:
+                ls = sorted(link.get(k, []), key=lambda x: -x[0])
                 out.append({**head, "row_type": "day", "first_publish": k + " 00:00:00", "views": new.get(k, 0),
-                            "favorites": upd.get(k, 0), "votd_date": (k + " 00:00:00") if k in votd else ""})
+                            "favorites": upd.get(k, 0), "votd_date": (k + " 00:00:00") if k in votd else "",
+                            "item_title": " · ".join(t for _, t, _ in ls)[:200], "viz_url": ls[0][2] if ls else ""})
             d += dt.timedelta(days=1)
     return out
 
@@ -434,7 +449,11 @@ if __name__ == "__main__":
         sys.exit()
     wins = votd_this_year()
     print(f"{sum(len(v) for v in wins.values())} Vizzes of the Day in {YEAR}")
-    names = next_batch(wins, BATCH)
+    if os.environ.get("REFRESH") == "true":     # pull everyone already in the data again, for new fields
+        with PULLED.open() as fh:
+            names = [r["profile_name"].strip().lower() for r in csv.DictReader(fh)]
+    else:
+        names = next_batch(wins, BATCH)
     print(f"this batch: {len(names)} profiles")
     rows, done, skipped = [], [], []
     def one(n):
