@@ -124,7 +124,7 @@ def stats_for(rs):
     span_years = (YEAR - first["d"].year) if first else 0
     months_on = len({t.month for t, _ in ev})
     rules = [   # first match wins; rarer, more distinctive patterns come first
-        (len(votd) >= 2, "The Repeat Headliner", f"{len(votd)} Vizzes of the Day in one year."),
+        (len(votd) >= 2, "The Repeat Headliner", f"{len(votd)} Viz of the Days in one year."),
         (bool(votd), "The Spotlight Star", "Your work made Viz of the Day this year."),
         (n >= 40, "The Viz Machine", "More vizzes than most people publish in a lifetime."),
         (hits.get("Iron Viz"), "The Iron Contender", "You stepped into the Iron Viz arena."),
@@ -154,7 +154,7 @@ def stats_for(rs):
     is_night = len(ev) >= 5 and night / len(ev) >= .4
     is_weekend = len(ev) >= 5 and wkend / len(ev) >= .4
     # the yellow card on slide 4: every Viz of the Day (up to three), else most loved, else an older favourite, else a nudge
-    hl = (("VIZ OF THE DAY" if len(votd) == 1 else f"{len(votd)} VIZZES OF THE DAY", short(votd[0][1], 56)) if votd else
+    hl = (("VIZ OF THE DAY" if len(votd) == 1 else f"{len(votd)} VIZ OF THE DAYS", short(votd[0][1], 56)) if votd else
           ("MOST LOVED, PER VIEW", short(loved[0]["t"], 56)) if loved else
           ("STILL PULLING VIEWS", short(sleeper[0]["t"], 56)) if sleeper else
           ("NEXT UP", "Your first viz starts here"))
