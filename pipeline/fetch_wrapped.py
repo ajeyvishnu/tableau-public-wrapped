@@ -376,7 +376,7 @@ def add_day_rows(rows, full=True):
     keys = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year", "avatar_url"]
     for name, rs in by.items():
         head = {k: rs[0].get(k, "") for k in keys}
-        new, upd, votd, link, vlink = {}, {}, set(), {}, {}
+        new, upd, votd, link, vlink, picks = {}, {}, {}, {}, {}, []
         for r in rs:
             if r["row_type"] == "workbook":
                 f, l = r.get("first_publish", "")[:10], r.get("last_publish", "")[:10]
@@ -388,8 +388,14 @@ def add_day_rows(rows, full=True):
                 if k:                   # each day links to its most viewed viz, and lists every title
                     link.setdefault(k, []).append((int(r.get("views") or 0), r.get("item_title", ""), r.get("viz_url", "")))
             elif r["row_type"] == "votd":
-                votd.add(r.get("votd_date", "")[:10])
-                vlink[r.get("votd_date", "")[:10]] = (r.get("item_title", ""), r.get("viz_url", ""))
+                picks.append((r.get("votd_date", "")[:10], r.get("item_title", ""), r.get("viz_url", "")))
+        # a Viz of the Day lights up the day the viz was published, when that was this year;
+        # the day it was picked goes in votd_date for the tooltip
+        live = {t: k for k, items in link.items() for _, t, _ in items}
+        for picked, title, url in picks:
+            k = live.get(title, picked)
+            votd[k] = picked
+            vlink[k] = (title, url)
         d = dt.date(YEAR, 1, 1)
         while d.year == YEAR:
             k = d.isoformat()
@@ -398,7 +404,7 @@ def add_day_rows(rows, full=True):
                 if k in vlink:          # a Viz of the Day day links to that viz first
                     ls = [(0, *vlink[k])] + [x for x in ls if x[1] != vlink[k][0]]
                 out.append({**head, "row_type": "day", "first_publish": k + " 00:00:00", "views": new.get(k, 0),
-                            "favorites": upd.get(k, 0), "votd_date": (k + " 00:00:00") if k in votd else "",
+                            "favorites": upd.get(k, 0), "votd_date": (votd[k] + " 00:00:00") if k in votd else "",
                             "item_title": " · ".join(t for _, t, _ in ls)[:200], "viz_url": ls[0][2] if ls else ""})
             d += dt.timedelta(days=1)
     return out
