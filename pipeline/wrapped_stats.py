@@ -22,7 +22,7 @@ PROJ = [("Makeover Monday", r"makeover ?monday|#mom\b|\bmm ?w\d"), ("Workout Wed
 STOP = set("the a an of and in on for to with by from my your our is are vs at as how what why who week w data viz dashboard tableau 2024 2025 2026 2027 makeover monday workout wednesday b2vb part new".split())
 # Only these stat lines are written out: the ones the carousel shows. Nothing that compares a person
 # with last year or with anyone else, and no judgement of their numbers, ever reaches the data.
-SHOWN = {"name", "head_n", "year", "persona", "k0", "k1", "k1_sub", "k2", "k3", "d2_note", "cal_h", "s0", "s2",
+SHOWN = {"name", "head_n", "year", "persona", "k0", "k1", "k1_sub", "k2", "k3", "cal_h", "s0", "s2",
          "rhy_h", "hl_lbl", "hl_t", "peak_hour", "night_pct"}
 KEYS = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year", "avatar_url"]
 
