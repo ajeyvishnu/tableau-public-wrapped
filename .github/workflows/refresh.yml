@@ -1,16 +1,21 @@
 name: Pull Wrapped data
 
 # Run by hand from the Actions tab: Pull Wrapped data > Run workflow.
-# One run pulls everyone (see pipeline/fetch_wrapped.py) and commits data/carousel_rows.csv.
+# Each run adds the next batch of profiles nobody has pulled yet (see pipeline/fetch_wrapped.py)
+# and commits data/carousel_rows.csv. Tick refresh to pull everyone already in the data again instead.
 on:
   workflow_dispatch:
     inputs:
       year:
         description: "Wrapped year"
         default: "2026"
-      max_profiles:
-        description: "Most profiles to pull"
-        default: "4000"
+      batch_size:
+        description: "New profiles to add in this run"
+        default: "500"
+      refresh:
+        description: "Pull everyone already in the data again (no new profiles)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,7 +35,8 @@ jobs:
       - name: Pull Tableau Public stats
         env:
           WRAPPED_YEAR: ${{ inputs.year }}
-          MAX_PROFILES: ${{ inputs.max_profiles }}
+          BATCH_SIZE: ${{ inputs.batch_size }}
+          REFRESH: ${{ inputs.refresh }}
           TIME_BUDGET_MIN: "300"
         run: python pipeline/fetch_wrapped.py
       - name: Commit the data
