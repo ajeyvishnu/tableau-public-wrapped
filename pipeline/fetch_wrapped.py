@@ -1,9 +1,11 @@
 """Build the Tableau Wrapped data for a large group of Tableau Public authors in one run.
 
 Who gets pulled:
-  1. pipeline/roster.csv, plus everyone the roster follows and everyone who follows them
-  2. every 2026 Viz of the Day author, Tableau Visionaries, Hall of Fame Visionaries, Ambassadors
-Only authors with at least one public viz are kept.
+  Runs in batches (BATCH_SIZE, default 500) and never pulls anyone already in data/pulled_profiles.csv
+  or data/skipped_profiles.csv. Order: last year's Visionaries and Ambassadors, current Visionaries,
+  Hall of Fame and Ambassadors, Viz of the Day authors, every author in the Discover home page sections
+  (featured authors, trending, Business Dashboards and the other viz channels), then the wider network.
+  Each batch is added to data/carousel_rows.csv.
 
 Writes data/carousel_rows.csv, the table the carousel workbook reads, and data/pulled_profiles.csv.
 Uses Tableau Public's public web endpoints (no key needed). They are unofficial and can change.
@@ -24,6 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "wrapped_rows.csv"
 CAROUSEL = ROOT / "data" / "carousel_rows.csv"
 PULLED = ROOT / "data" / "pulled_profiles.csv"
+SKIPPED = ROOT / "data" / "skipped_profiles.csv"
+BATCH = int(os.environ.get("BATCH_SIZE") or 500)
 CAROUSEL_TYPES = {"stat", "hour", "weekday", "month", "top", "badge", "tag", "project", "day", "bar"}
 ROSTER = ROOT / "pipeline" / "roster.csv"
 TP = "https://public.tableau.com"
@@ -173,36 +177,85 @@ def votd_this_year():
     return wins
 
 
-def featured():
-    names = []
-    for slug in ["tableau-visionaries", "hall-of-fame-visionaries"]:
-        for start in range(0, 600, 12):
-            j = get(f"{TP}/public/apis/bff/discover/v3/authors/{slug}?startIndex={start}&limit=12")
-            got = names_in(j)
-            if not got:
-                break
-            names += got
-    for region in ["north-america", "emea", "apac", "latam"]:
-        names += names_in(get(f"{TP}/public/apis/bff/discover/v1/author_channels/tableau-ambassadors-{region}"))
-    return names
+def channel_authors(slug):
+    """Every author in a Discover author channel. The endpoint reshuffles each page, so pass the authors already seen."""
+    seen = []
+    for _ in range(80):
+        extra = f"&seenAuthors={','.join(seen)}" if seen else ""
+        j = get(f"{TP}/public/apis/bff/discover/v3/authors/{slug}?startIndex={len(seen)}&limit=12{extra}")
+        fresh = [n for n in names_in(j) if n not in seen]
+        if not fresh:
+            break
+        seen += fresh
+        if (j or {}).get("next", -1) < 0:
+            break
+    return seen
 
 
-def build_list(seeds, wins):
-    """Ordered, de-duplicated list of profiles to pull, capped at MAX_PROFILES."""
-    order = []
-    def add(ns):
+def viz_channel_authors(slug, pages=200):
+    """Authors of every viz in a Discover viz channel (Business Dashboards, Sports and Fitness, ...)."""
+    out, start = [], 0
+    for _ in range(pages):
+        j = get(f"{TP}/public/apis/bff/discover/v2/vizzes/{slug}?startIndex={start}&limit=12")
+        if not j:
+            break
+        out += [v.get("authorProfileName") for v in j.get("contents") or [] if v]
+        start = j.get("next", -1)
+        if start is None or start < 0:
+            break
+    return out
+
+
+AMBASSADOR_CHANNELS = ["tableau-ambassadors-north-america", "tableau-ambassadors-asia-pacific",
+                       "tableau-ambassadors-europe-middle-east-and-africa"]
+
+
+def priority_groups(wins):
+    """Who to pull, most important first, as (group name, profiles)."""
+    yr = YEAR - 1
+    groups = [("last year's Visionaries", channel_authors(f"tableau-visionaries-{yr}")),
+              ("last year's Ambassadors", sum((channel_authors(f"{c}-{yr}") for c in AMBASSADOR_CHANNELS), []))]
+    groups.append(("Visionaries and Ambassadors", sum((channel_authors(c) for c in
+                   ["tableau-visionaries", "hall-of-fame-visionaries"] + AMBASSADOR_CHANNELS), [])))
+    groups.append(("Viz of the Day authors", list(wins.keys())))
+    home = channel_authors("featured-authors")
+    for c in (get(f"{TP}/public/apis/bff/discover/v2/featured_channels") or {}).get("authorChannels", []):
+        home += channel_authors(c["channelId"])
+    home += [v.get("authorProfileName") for v in get(f"{TP}/public/apis/bff/v1/trending") or []]
+    for c in get(f"{TP}/public/apis/bff/discover/v1/featured_viz_channels") or []:
+        home += viz_channel_authors(c["channelId"])
+    groups.append(("home page sections", home))
+    return groups
+
+
+def done_before():
+    out = set()
+    for f in (PULLED, SKIPPED):
+        if f.exists():
+            with f.open() as fh:
+                out |= {r["profile_name"].strip().lower() for r in csv.DictReader(fh)}
+    return out
+
+
+def next_batch(wins, size):
+    """The next profiles nobody has pulled yet, in priority order. When the named groups run out,
+    widen to the people that already pulled authors follow and are followed by."""
+    skip, order = done_before(), []
+    def add(ns, label):
+        before = len(order)
         for n in ns:
             n = (n or "").strip().lower()
-            if n and n not in order and len(order) < MAX_PROFILES:
+            if n and n not in skip and n not in order and len(order) < size:
                 order.append(n)
-    add(seeds)
-    for s in seeds:
-        add(people("following", s, 200))
-        add(people("followers", s, 200))
-    print(f"group 1 (roster and their network): {len(order)}")
-    add(wins.keys())
-    add(featured())
-    print(f"groups 1 and 2: {len(order)}")
+        print(f"{label}: {len(order) - before} new")
+    for label, ns in priority_groups(wins):
+        add(ns, label)
+    pulled = sorted(skip)
+    random.Random(len(pulled)).shuffle(pulled)
+    for s in pulled:
+        if len(order) >= size:
+            break
+        add(people("following", s, 20) + people("followers", s, 20), f"network of {s}")
     return order
 
 
@@ -343,10 +396,16 @@ def write(rows):
     print(f"wrote {len(rows)} rows to {OUT}")
 
 
-def write_carousel(rows):
-    """Compact table for the carousel: drawn rows only, active days only, plus one shared calendar grid."""
+def write_carousel(rows, append=False):
+    """Compact table for the carousel: drawn rows only, active days only, plus one shared calendar grid.
+    With append, earlier batches already in the file are kept and this batch is added."""
     keep = [r for r in rows if r["row_type"] in CAROUSEL_TYPES and not (r["row_type"] == "day" and not (
         int(r.get("views") or 0) or int(r.get("favorites") or 0) or r.get("votd_date")))]
+    if append and CAROUSEL.exists():
+        new = {r["profile_name"] for r in keep}
+        with CAROUSEL.open(newline="", encoding="utf-8") as f:
+            old = [r for r in csv.DictReader(f) if r["profile_name"] != "_calendar" and r["profile_name"] not in new]
+        keep = old + keep
     d, grid = dt.date(YEAR, 1, 1), []
     while d.year == YEAR:
         grid.append({"row_type": "day", "profile_name": "_calendar", "first_publish": d.isoformat() + " 00:00:00", "views": 0, "favorites": 0})
@@ -375,8 +434,9 @@ if __name__ == "__main__":
         sys.exit()
     wins = votd_this_year()
     print(f"{sum(len(v) for v in wins.values())} Vizzes of the Day in {YEAR}")
-    names = build_list(roster_names(), wins)
-    rows, done = [], []
+    names = next_batch(wins, BATCH)
+    print(f"this batch: {len(names)} profiles")
+    rows, done, skipped = [], [], []
     def one(n):
         if time.time() - _started > TIME_BUDGET:
             return n, None
@@ -390,12 +450,19 @@ if __name__ == "__main__":
             if r:
                 rows += r
                 done.append(n)
+            elif time.time() - _started <= TIME_BUDGET:
+                skipped.append(n)       # no profile or no public vizzes: not worth asking again
             if i % 100 == 0:
                 print(f"{i}/{len(names)} checked, {len(done)} pulled, {round((time.time() - _started) / 60)} min")
     rows = add_stat_rows(add_day_rows(rows, full=False))
-    write_carousel(rows)
-    with PULLED.open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["profile_name"])
-        w.writerows([[n] for n in sorted(done)])
-    print(f"pulled {len(done)} profiles in {round((time.time() - _started) / 60)} min")
+    write_carousel(rows, append=True)
+    for f, ns in ((PULLED, done), (SKIPPED, skipped)):
+        old = set()
+        if f.exists():
+            with f.open() as fh:
+                old = {r["profile_name"] for r in csv.DictReader(fh)}
+        with f.open("w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["profile_name"])
+            w.writerows([[n] for n in sorted(old | set(ns))])
+    print(f"batch done: {len(done)} pulled, {len(skipped)} had nothing to pull")
