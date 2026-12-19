@@ -376,7 +376,7 @@ def add_day_rows(rows, full=True):
     keys = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year", "avatar_url"]
     for name, rs in by.items():
         head = {k: rs[0].get(k, "") for k in keys}
-        new, upd, votd, link = {}, {}, set(), {}
+        new, upd, votd, link, vlink = {}, {}, set(), {}, {}
         for r in rs:
             if r["row_type"] == "workbook":
                 f, l = r.get("first_publish", "")[:10], r.get("last_publish", "")[:10]
@@ -389,11 +389,14 @@ def add_day_rows(rows, full=True):
                     link.setdefault(k, []).append((int(r.get("views") or 0), r.get("item_title", ""), r.get("viz_url", "")))
             elif r["row_type"] == "votd":
                 votd.add(r.get("votd_date", "")[:10])
+                vlink[r.get("votd_date", "")[:10]] = (r.get("item_title", ""), r.get("viz_url", ""))
         d = dt.date(YEAR, 1, 1)
         while d.year == YEAR:
             k = d.isoformat()
             if full or k in new or k in upd or k in votd:
                 ls = sorted(link.get(k, []), key=lambda x: -x[0])
+                if k in vlink:          # a Viz of the Day day links to that viz first
+                    ls = [(0, *vlink[k])] + [x for x in ls if x[1] != vlink[k][0]]
                 out.append({**head, "row_type": "day", "first_publish": k + " 00:00:00", "views": new.get(k, 0),
                             "favorites": upd.get(k, 0), "votd_date": (k + " 00:00:00") if k in votd else "",
                             "item_title": " · ".join(t for _, t, _ in ls)[:200], "viz_url": ls[0][2] if ls else ""})
