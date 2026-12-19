@@ -20,6 +20,10 @@ PROJ = [("Makeover Monday", r"makeover ?monday|#mom\b|\bmm ?w\d"), ("Workout Wed
         ("Real World Fake Data", r"rwfd|real world fake"), ("Sports Viz Sunday", r"sports ?viz|#svs"), ("Data Plus", r"#?data ?plus"),
         ("Preppin Data", r"preppin")]
 STOP = set("the a an of and in on for to with by from my your our is are vs at as how what why who week w data viz dashboard tableau 2024 2025 2026 2027 makeover monday workout wednesday b2vb part new".split())
+# Only these stat lines are written out: the ones the carousel shows. Nothing that compares a person
+# with last year or with anyone else, and no judgement of their numbers, ever reaches the data.
+SHOWN = {"name", "head_n", "year", "persona", "k0", "k1", "k1_sub", "k2", "k3", "d2_note", "cal_h", "s0", "s2",
+         "rhy_h", "hl_lbl", "hl_t", "peak_hour", "night_pct"}
 KEYS = ["profile_name", "display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year", "avatar_url"]
 
 
@@ -208,8 +212,7 @@ def stats_for(rs):
     for i, (a, b) in enumerate([(n, n_prev), (yr_f, prev_f), (fol, fol_prev)]):
         up, dn = delta(a, b if b not in ("", None) else None)
         S[f"d{i}_up"], S[f"d{i}_dn"] = up, dn
-    if fol_prev in ("", None):
-        S["d2_note"] = f"You follow {fmt(fing)}"
+    S["d2_note"] = f"You follow {fmt(fing)}"
     S["_max_v"] = top[0]["v"] if top else 0
     return S, dict(card=card, hour=hr, weekday=dow, month=mon, word=words, project=proj, badge=badges, top=top)
 
@@ -228,7 +231,8 @@ def add_stat_rows(rows):
             continue
         mx = S.pop("_max_v") or 1
         for k, v in S.items():
-            out.append({**head, "row_type": "stat", "item_title": k, "description": v})
+            if k in SHOWN:
+                out.append({**head, "row_type": "stat", "item_title": k, "description": v})
         for i, v in enumerate(L["hour"]): out.append({**head, "row_type": "hour", "favorites": i, "views": v})
         for i, v in enumerate(L["weekday"]): out.append({**head, "row_type": "weekday", "favorites": i, "views": v})
         for i, v in enumerate(L["month"]): out.append({**head, "row_type": "month", "favorites": i + 1, "views": v})
