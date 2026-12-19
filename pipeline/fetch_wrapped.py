@@ -18,7 +18,7 @@ import csv, datetime as dt, json, os, random, re, sys, time, threading
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent))
-from wrapped_stats import add_stat_rows
+from wrapped_stats import add_stat_rows, SHOWN
 from sample_tags import TAGS as SAMPLE_TAGS
 from pathlib import Path
 
@@ -419,7 +419,8 @@ def write_carousel(rows, append=False):
     if append and CAROUSEL.exists():
         new = {r["profile_name"] for r in keep}
         with CAROUSEL.open(newline="", encoding="utf-8") as f:
-            old = [r for r in csv.DictReader(f) if r["profile_name"] != "_calendar" and r["profile_name"] not in new]
+            old = [r for r in csv.DictReader(f) if r["profile_name"] != "_calendar" and r["profile_name"] not in new
+                   and not (r["row_type"] == "stat" and r["item_title"] not in SHOWN)]
         keep = old + keep
     d, grid = dt.date(YEAR, 1, 1), []
     while d.year == YEAR:
