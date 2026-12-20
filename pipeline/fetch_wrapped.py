@@ -420,7 +420,50 @@ def write(rows):
     print(f"wrote {len(rows)} rows to {OUT}")
 
 
-def write_carousel(rows, append=False):
+def finish(rows, badges=None):
+    """Last pass over every row, old batches included.
+    Viz of the Day days that came without a title or link are matched, in date order, to the person's gold card
+    titles; the day the viz was published lights up and links to it. Then the 2026 badge rows are rebuilt."""
+    by = {}
+    for i, r in enumerate(rows):
+        by.setdefault(r["profile_name"], []).append(i)
+    drop = set()
+    for idx in by.values():
+        picks = sorted((i for i in idx if rows[i]["row_type"] == "day" and rows[i].get("votd_date") and not rows[i].get("viz_url")),
+                       key=lambda i: rows[i]["votd_date"])
+        if not picks:
+            continue
+        cards = sorted((i for i in idx if rows[i]["row_type"] == "card" and rows[i].get("viz_url")
+                        and not rows[i].get("item_title", "").startswith("and ")), key=lambda i: int(rows[i].get("views") or 0))
+        for pi, ci in zip(picks, cards):
+            title, link, pick = rows[ci]["item_title"], rows[ci]["viz_url"], rows[pi]
+            home = [i for i in idx if i != pi and rows[i]["row_type"] == "day" and title in (rows[i].get("item_title") or "").split(" · ")]
+            if home:
+                rows[home[0]]["votd_date"], rows[home[0]]["viz_url"] = pick["votd_date"], link
+                if pick.get("item_title") or int(pick.get("views") or 0):
+                    pick["votd_date"] = ""
+                else:
+                    drop.add(pi)
+            else:
+                pick["item_title"], pick["viz_url"] = pick.get("item_title") or title, link
+    rows = [r for i, r in enumerate(rows) if i not in drop]
+    if badges:                          # only when the badge channels answered; otherwise keep the rows already there
+        people = {r["profile_name"] for r in rows}
+        rows = [r for r in rows if not (r["row_type"] == "stat" and r.get("item_title", "").startswith("badge_"))]
+        for label, names in badges.items():
+            rows += [{"row_type": "stat", "profile_name": n, "item_title": label, "description": "true"} for n in sorted(names & people)]
+    return rows
+
+
+def badge_lists():
+    """This year's Ambassadors, Visionaries and Hall of Famers, from the Discover channels. Empty if any channel fails."""
+    out = {"badge_ambassador": set(sum((channel_authors(c) for c in AMBASSADOR_CHANNELS), [])),
+           "badge_visionary": set(channel_authors("tableau-visionaries")),
+           "badge_hall_of_fame": set(channel_authors("hall-of-fame-visionaries"))}
+    return {k: {n.lower() for n in v} for k, v in out.items()} if all(out.values()) else None
+
+
+def write_carousel(rows, append=False, badges=None):
     """Compact table for the carousel: drawn rows only, active days only, plus one shared calendar grid.
     With append, earlier batches already in the file are kept and this batch is added."""
     keep = [r for r in rows if r["row_type"] in CAROUSEL_TYPES and not (r["row_type"] == "day" and not (
@@ -431,6 +474,7 @@ def write_carousel(rows, append=False):
             old = [r for r in csv.DictReader(f) if r["profile_name"] != "_calendar" and r["profile_name"] not in new
                    and not (r["row_type"] == "stat" and r["item_title"] not in SHOWN)]
         keep = old + keep
+    keep = finish(keep, badges)
     d, grid = dt.date(YEAR, 1, 1), []
     while d.year == YEAR:
         grid.append({"row_type": "day", "profile_name": "_calendar", "first_publish": d.isoformat() + " 00:00:00", "views": 0, "favorites": 0})
@@ -484,7 +528,7 @@ if __name__ == "__main__":
             if i % 100 == 0:
                 print(f"{i}/{len(names)} checked, {len(done)} pulled, {round((time.time() - _started) / 60)} min")
     rows = add_stat_rows(add_day_rows(rows, full=False))
-    write_carousel(rows, append=True)
+    write_carousel(rows, append=True, badges=badge_lists())
     for f, ns in ((PULLED, done), (SKIPPED, skipped)):
         old = set()
         if f.exists():
