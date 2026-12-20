@@ -222,7 +222,7 @@ AMBASSADOR_CHANNELS = ["tableau-ambassadors-north-america", "tableau-ambassadors
 def priority_groups(wins):
     """Who to pull, most important first, as (group name, profiles)."""
     yr = YEAR - 1
-    groups = [("last year's Visionaries", channel_authors(f"tableau-visionaries-{yr}")),
+    groups = [("roster", roster_names()), ("last year's Visionaries", channel_authors(f"tableau-visionaries-{yr}")),
               ("last year's Ambassadors", sum((channel_authors(f"{c}-{yr}") for c in AMBASSADOR_CHANNELS), []))]
     groups.append(("Visionaries and Ambassadors", sum((channel_authors(c) for c in
                    ["tableau-visionaries", "hall-of-fame-visionaries"] + AMBASSADOR_CHANNELS), [])))
