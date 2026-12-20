@@ -450,8 +450,11 @@ def finish(rows, badges=None):
     if badges:                          # only when the badge channels answered; otherwise keep the rows already there
         people = {r["profile_name"] for r in rows}
         rows = [r for r in rows if not (r["row_type"] == "stat" and r.get("item_title", "").startswith("badge_"))]
+        head = {}                       # badge rows repeat the person's name fields like every other row
+        for r in rows:
+            head.setdefault(r["profile_name"], {k: r.get(k, "") for k in ("display_name", "profile_title", "organization", "location", "followers", "following", "followers_last_year")})
         for label, names in badges.items():
-            rows += [{"row_type": "stat", "profile_name": n, "item_title": label, "description": "true"} for n in sorted(names & people)]
+            rows += [{**head[n], "row_type": "stat", "profile_name": n, "item_title": label, "description": "true"} for n in sorted(names & people)]
     return rows
 
 
